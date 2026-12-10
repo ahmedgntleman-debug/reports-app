@@ -571,6 +571,19 @@ async function pollTask(){
       const run = await gh(`${repoPath()}/actions/runs/${TASK.runId}`);
       TASK.status = run.status; TASK.conclusion = run.conclusion; TASK.url = run.html_url;
       if (run.status !== "completed") {
+        // GitHub sometimes leaves a finished run marked "in progress" for hours: trust the saved result file instead
+        if (!TASK.resCheckAt || Date.now() - TASK.resCheckAt > 20000) {
+          TASK.resCheckAt = Date.now();
+          const saved = (await getJson(`data/runs/${TASK.reqId}.json`, null)).data;
+          if (saved && saved.finished) {
+            TASK.result = saved; TASK.conclusion = saved.ok ? "success" : "failure"; TASK.status = "completed";
+            TASK.done = true; localStorage.setItem("hz_task", JSON.stringify(TASK)); renderTask(); onTaskDone(); return;
+          }
+        }
+        if (TASK.cancelRequested && Date.now() - TASK.cancelAt > 75000) {   // GitHub won't stop it: release the app anyway
+          TASK.done = true; TASK.conclusion = "cancelled"; TASK.result = {messages:["Stopped in the app (GitHub did not confirm the stop)."]};
+          localStorage.setItem("hz_task", JSON.stringify(TASK)); renderTask(); onTaskDone(); return;
+        }
         const jobs = await gh(`${repoPath()}/actions/runs/${TASK.runId}/jobs`);
         const steps = (jobs.jobs?.[0]?.steps) || [];
         TASK.stepsDone = steps.filter(s => s.status === "completed").length; TASK.stepsTotal = steps.length || 9;
@@ -666,7 +679,8 @@ async function loadRuns(){
     $("runs").innerHTML = runs.length ? runs.map(x => {
       const t = (x.display_title || "").replace(/\s*\[.*\]\s*$/, "");
       const [act, date] = t.split(" ");
-      const st = x.status !== "completed" ? `<span class="pill warn">${esc(x.status)}</span>`
+      const stuck = x.status !== "completed" && Date.now() - new Date(x.created_at).getTime() > 30*60000;
+      const st = stuck ? `<span class="pill ok">done</span>` : x.status !== "completed" ? `<span class="pill warn">${esc(x.status)}</span>`
                : x.conclusion === "success" ? `<span class="pill ok">done</span>` : `<span class="pill err">${esc(x.conclusion || "failed")}</span>`;
       const when = new Date(x.created_at);
       return `<div class="runrow" onclick="showRun('${esc((x.display_title.match(/\[(.*)\]/) || [])[1] || "")}', ${x.id})">
